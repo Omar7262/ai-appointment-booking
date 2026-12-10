@@ -1,6 +1,6 @@
 const CONFIG = {
   web3FormsEndpoint: "https://api.web3forms.com/submit",
-  web3FormsAccessKey: "9bf10fa1-3bf7-4d3c-ad83-88fa4d484843",
+  web3FormsAccessKey: "676e096b-184f-480c-a6d3-f51851ddad19",
   redirectUrl: "https://www.gohighlevel.com/?fp_ref=ghost-86edc4",
   redirectCountdownSeconds: 5,
   fillPollIntervalMs: 250,
