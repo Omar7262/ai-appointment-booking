@@ -1,17 +1,16 @@
 const CONFIG = {
-  web3FormsEndpoint: "https://api.web3forms.com/submit",
-  web3FormsAccessKey: "ce0367dc-3f25-40db-b756-c81b51c34123",
+  sheetEndpoint: "https://script.google.com/macros/s/AKfycbwVQKLnmGFeAUoei-HPsZqKg5MR__tQceM6VIfelGs-IF6W0z6eInPDHNn_oD83btpc/exec",
   redirectUrl: "https://www.gohighlevel.com/?fp_ref=ghost-86edc4",
   redirectCountdownSeconds: 5,
   fillPollIntervalMs: 250,
   fillPollTicks: 20,
   storageKey: "bookflow_newsletter_signups",
-  submitTimeoutMs: 6000,
+  sheetTimeoutMs: 6000,
   googleClientId: "",
   dnsEndpoint: "https://cloudflare-dns.com/dns-query",
   dnsTimeoutMs: 3000,
-  // Disposable/spam domain lookup. The browser never downloads the full list;
-  // it only asks for one verdict.
+  // Disposable/spam domain lookup, resolved by Apps Script. The browser never
+  // downloads the 3.2MB list itself; it only asks for one verdict.
   validateTimeoutMs: 4000,
 };
 
@@ -242,10 +241,54 @@ function localEmailProblem(email) {
 
 const remoteVerdictCache = new Map();
 
-// Web3Forms is the collector now, so remote disposable-domain validation is
-// disabled. Local checks still catch common typos and known disposable domains.
+// Asks Apps Script whether the domain is on the disposable/spam list. The list
+// itself (125k+ domains) stays on the server, so this moves one boolean, not
+// megabytes, and the visitor's address is never handed to a third party.
+//
+// Fails open on purpose: a timeout or a server error means "no opinion", not
+// "reject", so a flaky network can never cost a genuine signup.
 async function remoteDomainProblem(email) {
-  return null;
+  const domain = domainOf(email);
+  if (!domain) return null;
+
+  if (remoteVerdictCache.has(domain)) {
+    return remoteVerdictCache.get(domain);
+  }
+
+  const url =
+    CONFIG.sheetEndpoint +
+    "?action=validate&domain=" +
+    encodeURIComponent(domain) +
+    "&v=" +
+    encodeURIComponent(String(Date.now()));
+
+  const ctrl =
+    typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = ctrl
+    ? setTimeout(() => ctrl.abort(), CONFIG.validateTimeoutMs)
+    : null;
+
+  try {
+    const res = await fetch(url, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      signal: ctrl ? ctrl.signal : undefined,
+    });
+    if (!res || !res.ok) return null;
+
+    const data = await res.json();
+    if (!data || typeof data.disposable !== "boolean") return null;
+
+    const problem = data.disposable ? { reason: "disposable", domain } : null;
+    remoteVerdictCache.set(domain, problem);
+    return problem;
+  } catch (err) {
+    // Blocked by CORS, offline, or the script is unreachable. Stay silent so
+    // the visitor is not punished for our infrastructure being down.
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 // Runs after the instant local checks, so the one-click typo fix is always
@@ -545,37 +588,26 @@ function setBusyState(isSending) {
   clearRedirectButton();
 }
 
-// Web3Forms accepts JSON from a static site and returns a readable success
-// response, so failed submissions stay on the page instead of redirecting.
-async function postToCollector(payload) {
+// Apps Script web apps send no CORS headers, so the request has to be
+// no-cors. That means we get an opaque response and can only tell success from
+// a network-level failure, never from an error the script itself raised.
+async function postToSheet(payload) {
   for (let attempt = 1; attempt <= 3; attempt++) {
     const ctrl =
       typeof AbortController !== "undefined" ? new AbortController() : null;
     // Without this a request that never settles blocks the caller forever.
     const timer = ctrl
-      ? setTimeout(() => ctrl.abort(), CONFIG.submitTimeoutMs)
+      ? setTimeout(() => ctrl.abort(), CONFIG.sheetTimeoutMs)
       : null;
 
     try {
-      const response = await fetch(CONFIG.web3FormsEndpoint, {
+      await fetch(CONFIG.sheetEndpoint, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-        },
-        body: JSON.stringify({
-          access_key: CONFIG.web3FormsAccessKey,
-          subject: "New AI appointment signup",
-          from_name: "AI Appointment Booking website",
-          ...payload,
-        }),
+        mode: "no-cors",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify(payload),
         signal: ctrl ? ctrl.signal : undefined,
       });
-      if (!response.ok) throw new Error("collector HTTP " + response.status);
-      const result = await response.json();
-      if (!result || result.success !== true) {
-        throw new Error((result && result.message) || "collector rejected submission");
-      }
       return true;
     } catch (err) {
       if (attempt === 3) return false;
@@ -590,7 +622,7 @@ async function postToCollector(payload) {
 // `reason` records why an address looked suspicious, so the sheet shows the
 // verdict instead of leaving you to guess after the fact.
 async function saveToSheet(email, valid, reason) {
-  return postToCollector({
+  return postToSheet({
     type: "signup",
     email,
     valid: !!valid,
