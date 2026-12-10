@@ -545,8 +545,8 @@ function setBusyState(isSending) {
   clearRedirectButton();
 }
 
-// Web3Forms accepts JSON from a static site and returns a readable success
-// response, so failed submissions stay on the page instead of redirecting.
+// Submit the same multipart form fields as Web3Forms' official HTML example.
+// Failed submissions stay on the page instead of redirecting.
 async function postToCollector(payload) {
   for (let attempt = 1; attempt <= 3; attempt++) {
     const ctrl =
@@ -557,18 +557,24 @@ async function postToCollector(payload) {
       : null;
 
     try {
+      const formData = new FormData();
+      formData.append("access_key", CONFIG.web3FormsAccessKey);
+      formData.append("subject", "New AI appointment signup");
+      formData.append("from_name", "AI Appointment Booking website");
+      formData.append("name", "AI Appointment Booking visitor");
+      formData.append("email", payload.email || "");
+      formData.append(
+        "message",
+        "New appointment signup from " + (payload.page || location.href)
+      );
+      Object.entries(payload).forEach(([key, value]) => {
+        if (key !== "email") formData.append(key, String(value ?? ""));
+      });
+
       const response = await fetch(CONFIG.web3FormsEndpoint, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-        },
-        body: JSON.stringify({
-          access_key: CONFIG.web3FormsAccessKey,
-          subject: "New AI appointment signup",
-          from_name: "AI Appointment Booking website",
-          ...payload,
-        }),
+        headers: { Accept: "application/json" },
+        body: formData,
         signal: ctrl ? ctrl.signal : undefined,
       });
       if (!response.ok) throw new Error("collector HTTP " + response.status);
